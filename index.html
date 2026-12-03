@@ -1111,7 +1111,7 @@ const apiEndpoint = apiKey
       body:JSON.stringify({
         model:'claude-sonnet-5-5',
         max_tokens:10000,
-        temperature:0,
+      
         messages:[{role:'user',content:[...content,{type:'text',text:prompt}]}]
       })});
       clearTimeout(timeout);
