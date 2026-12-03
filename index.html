@@ -1109,7 +1109,7 @@ const apiEndpoint = apiKey
     ...(apiKey ? {'x-api-key': apiKey, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true'} : {})
   },
       body:JSON.stringify({
-        model:'claude-sonnet-4-5',
+        model:'claude-sonnet-5-5',
         max_tokens:10000,
         temperature:0,
         messages:[{role:'user',content:[...content,{type:'text',text:prompt}]}]
@@ -1214,7 +1214,7 @@ const needsConsensus = result.kyph_risk==='Yüksek' || result.scheuermann_suspic
             'Content-Type':'application/json',
             ...(apiKey ? {'x-api-key': apiKey, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true'} : {})
           },
-          body:JSON.stringify({model:'claude-sonnet-4-5',max_tokens:10000,temperature:0,
+          body:JSON.stringify({model:'claude-sonnet-5-5',max_tokens:10000,temperature:0,
             messages:[{role:'user',content:[...content,{type:'text',text:prompt}]}]})});
         clearTimeout(timeout2);
        if(resp2.ok){
