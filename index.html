@@ -1263,7 +1263,7 @@ if(typeof gtag==='function') gtag('event', 'scan_completed', {'send_to': 'G-CDRL
    // Show error to user briefly
     const ldMsg = document.getElementById('ldT');
     if(ldMsg) ldMsg.textContent='Hata: '+err.message.substring(0,60);
-  if(typeof gtag==='function') gtag('event', 'scan_completed', {'send_to': 'G-CDRL49NQDZ', 'is_fallback': true});
+  if(typeof gtag==='function') gtag('event', 'scan_ai_failed', {'send_to': 'G-CDRL49NQDZ', 'reason': String(err.message||'').substring(0,80)});
     try{fetch('https://script.google.com/macros/s/AKfycbwiV34gqKwOelS3ZdnBgNm--RXh2aMBezAXrYDuLzZAQqKwm5NHTdNQ5IYNwURsa557/exec',{method:'POST',mode:'no-cors',headers:{'Content-Type':'application/json'},body:JSON.stringify({stars:0,validation:'',comment:'[OTOMATİK LOG - Hata sonrası fallback tamamlandı]',age:p.age||'',gender:p.gender||'',risk:'',direction:'',kyphosis:''})});}catch(e){}
     setTimeout(()=>finishAnalysis(buildFallback(base),base), 1500);
   }
@@ -1291,7 +1291,7 @@ function buildFallback(base){
 function finishAnalysis(result,base){
   ST.analyzing = false;
   if(result.is_fallback){
-    alert('⚠️ AI ANALİZİ TAMAMLANAMADI\n\nTeknik bir sorun (muhtemelen zayıf internet bağlantısı veya sayfadan ayrılma) nedeniyle yapay zeka fotoğraf analizi yapılamadı. Aşağıdaki sonuç SADECE sizin işaretlediğiniz gözlemlere dayanmaktadır, fotoğraflar AI tarafından analiz EDİLMEMİŞTİR.\n\nLütfen güçlü bir WiFi veya mobil veri bağlantısı olan bir yerde, analiz sırasında sayfadan ayrılmadan tekrar deneyin. Sorun devam ederse doğrudan uzman muayenesine başvurun.');
+    alert('⚠️ AI ANALİZİ TAMAMLANAMADI\n\nYapay zeka fotoğraf analizi yapılamadı (bağlantı kesilmesi ya da analiz hizmetinin teknik bir sorunu nedeniyle). Bu, bir sağlık sorunu olduğu anlamına gelmez; yalnızca AI değerlendirmesinin yapılamadığını gösterir. Aşağıdaki sonuç SADECE sizin işaretlediğiniz gözlemlere dayanmaktadır, fotoğraflar AI tarafından analiz EDİLMEMİŞTİR.\n\nLütfen güçlü bir WiFi veya mobil veri bağlantısı olan bir yerde, analiz sırasında sayfadan ayrılmadan tekrar deneyin. Sorun devam ederse doğrudan uzman muayenesine başvurun.');
   }
   if(result.photo_mismatch){
     const ldEl=document.getElementById('ldT');
