@@ -1109,7 +1109,7 @@ const apiEndpoint = apiKey
     ...(apiKey ? {'x-api-key': apiKey, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true'} : {})
   },
       body:JSON.stringify({
-        model:'claude-sonnet-5-5',
+        model:'claude-opus-5-5',
         max_tokens:10000,
       
         messages:[{role:'user',content:[...content,{type:'text',text:prompt}]}]
@@ -1132,6 +1132,7 @@ const apiEndpoint = apiKey
     console.log('=== API YANITI (TAM) ===', txt);
     console.log('=== TOPLAM UZUNLUK ===', txt.length);
     console.log('=== STOP REASON ===', data.stop_reason);
+       if(data.stop_reason==='refusal' || txt.trim().length<20){ throw new Error('AI yanıt vermedi (stop_reason: '+data.stop_reason+')'); }
     let result=null;
     // Try multiple parse strategies
     const attempts = [
