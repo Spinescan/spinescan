@@ -399,7 +399,7 @@ select.fi option{background:#162d4a}.fr{margin-bottom:12px}.fr2{display:grid;gri
   <div class="card">
     <div class="ct">Hiperkifoz / Scheuermann Değerlendirmesi</div>
     <div class="fb" id="kyFnd">—</div>
-    <div style="font-size:12px;color:var(--muted);margin-top:8px">Tahmini kifoz açısı: <strong id="kyAng">—</strong></div>
+    <div style="font-size:12px;color:var(--muted);margin-top:8px">Kifoz düzeyi: <strong id="kyAng">—</strong></div>
     <div style="font-size:12px;color:var(--muted);margin-top:4px">Rijidite: <strong id="kyRig">—</strong></div>
   </div>
   <div class="card">
@@ -614,13 +614,142 @@ function getSTSRisk(score,gender){
 }
 function getSTSMax(gender){return gender==='kiz'?15:13;}
 
+// ── GÖRSEL DOĞRULAMA YARDIMCILARI ──
+const PHOTO_INFO={
+  back:{label:'Arkadan Dik',screen:1}, front:{label:'Önden Dik',screen:1},
+  adams:{label:'Adams Testi',screen:1}, radams:{label:'Ters Adams (önden)',screen:1},
+  side:{label:'Yandan Dik',screen:2}, kph:{label:'Öne Eğilirken Yan',screen:2}
+};
+const VALIDATION_PROMPT='Bu görsel bir omurga tarama uygulamasına yüklendi. Uygun olup olmadığını TEK KELİMEYLE yanıtla: EVET, HAYIR veya MAHREMIYET.\n'
+  +'MAHREMIYET: genital bölge açıkta ya da kız çocukta/kadında göğüsler örtüsüz.\n'
+  +'HAYIR: röntgen/MR/BT gibi radyolojik görüntü, çizim/illüstrasyon, ölçüm şeması/diyagram, ekran görüntüsü, taranmış belge ya da insan içermeyen nesne/hayvan/manzara fotoğrafı.\n'
+  +'EVET: insan vücudu (sırt, gövde, omuz) görülüyor ve yukarıdakiler yok. Açık sırt, sporcu sütyeni, bikini, şort, mayo ve erkek çocukta çıplak üst gövde EVET sayılır. Yüzün maske, bulanıklaştırma veya emoji ile kapatılmış olması EVET cevabını etkilemez.\n'
+  +'Açıklama yazma, sadece tek kelime yaz.';
+// Dönüş: EVET | HAYIR | MAHREMIYET | HATA
+function classifyValidation(ok,data){
+  if(!ok || !data || data.error) return 'HATA';
+  if(data.stop_reason==='refusal') return 'MAHREMIYET';
+  const t=(data.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('').trim().toUpperCase();
+  if(!t) return 'HATA';
+  if(/^\W*EVET/.test(t)) return 'EVET';
+  if(/^\W*HAYIR/.test(t)) return 'HAYIR';
+  return 'MAHREMIYET'; // tek kelime yerine açıklama/ret metni geldi
+}
+function validationMessage(sonuc,label){
+  if(sonuc==='MAHREMIYET') return '🔒 "'+label+'" fotoğrafı analiz edilmedi — mahremiyet\n\n'
+    +'Yapay zeka bu fotoğrafı mahremiyet nedeniyle değerlendirmedi. Bu, çocuğunuzun omurgasıyla ilgili bir bulgu DEĞİLDİR ve internet bağlantınızla ilgisi yoktur.\n\n'
+    +'Çocukların fotoğrafları KVKK kapsamında özenle korunması gereken kişisel verilerdir; mahrem bölgelerin göründüğü fotoğraflar kabul edilmez. Fotoğraf bu taramadan çıkarıldı.\n\n'
+    +'Lütfen yeni bir fotoğraf çekin:\n'
+    +'• Kız: ince askılı sporcu sütyeni veya bikini üstü + dar şort\n'
+    +'• Erkek: şort veya mayo\n'
+    +'• Yüz kadraja girmesin ya da kapatılsın\n\n'
+    +'Aynı fotoğrafı tekrar yüklemeyin.';
+  if(sonuc==='HAYIR') return '⚠️ "'+label+'" için geçersiz görsel\n\nLütfen normal bir kamerayla çekilmiş sırt/gövde fotoğrafı yükleyin.\nRöntgen, MR, çizim, diyagram, ekran görüntüsü, hayvan veya nesne fotoğrafları kabul edilmez.';
+  return '⚠️ Fotoğraf kontrolü şu anda yapılamadı\n\nSorun fotoğrafınızda değil, analiz hizmetinde. Lütfen birkaç dakika sonra "AI Analizi Başlat" düğmesine tekrar basın.';
+}
+function clearPhoto(key){
+  delete ST.photos[key];
+  const z=document.getElementById('z-'+key),p=document.getElementById('p-'+key),inp=document.getElementById('i-'+key);
+  p.removeAttribute('src'); p.classList.remove('on'); z.classList.remove('done'); inp.value='';
+  z.querySelectorAll('.pz-i,.pz-l,.pz-s').forEach(el=>el.style.display='');
+  const btn=z.querySelector('.change-btn'); if(btn) btn.remove();
+  checkBtns();
+}
+
+// ── TARAF (SAĞ/SOL) BELİRLEME ──
+// Model yalnızca fotoğrafın hangi yarısı olduğunu söyler (image_left / image_right).
+// Hastanın sağına/soluna çevirme işi BURADA yapılır.
+const TARAF_BELIRSIZ='Taraf belirsiz', ASIMETRI_YOK='belirgin asimetri yok';
+// view: 'back' (arkadan: fotoğraf solu = hasta solu) | 'front' (önden: fotoğraf solu = hasta sağı)
+function patientSide(v,view){
+  const m=/image_(left|right)/.exec(String(v||'').toLowerCase());
+  if(!m || String(v).includes('|')) return null;
+  return ((m[1]==='left')===(view==='back')) ? 'sol' : 'sağ';
+}
+function sideConflict(sides){ return sides.includes('sağ') && sides.includes('sol'); }
+function adamsText(side,region){
+  const g=region||'öne eğilmede yükseklik';
+  return side.charAt(0).toUpperCase()+side.slice(1)+' — '+g;
+}
+function setSideUnclear(r){
+  if(r.primary_curve) r.primary_curve.direction=TARAF_BELIRSIZ;
+  const q=r.quantitative;
+  if(q){ q.primary_direction=TARAF_BELIRSIZ; if(q._adams_sides.length) q.adams_side=adamsText(TARAF_BELIRSIZ,q.adams_region); }
+}
+// Fotoğraftan derece verilmez: model yine de yazarsa metinden çıkarılır
+function stripDegrees(v){
+  return String(v).replace(/\(?\s*[~<>≈]?\s*\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+)?\s*(?:°|derece)\s*\)?/gi,' ').replace(/\s{2,}/g,' ').trim()||'—';
+}
+// Model yanıtındaki image_* alanlarını hasta tarafına çevirir (yalnızca bir kez çağrılır)
+function normalizeSides(r){
+  r.kyph_risk=({Dusuk:'Düşük',Yuksek:'Yüksek'})[r.kyph_risk]||r.kyph_risk;
+  ['kyph_level','kyph_finding','scheuermann_reason'].forEach(k=>{ if(r[k]) r[k]=stripDegrees(r[k]); });
+  (r.ai_confirms||[]).forEach(c=>{ if(c.id==='ky'&&c.note) c.note=stripDegrees(c.note); });
+  const q=r.quantitative, pc=r.primary_curve;
+  if(pc){
+    pc.direction = patientSide(pc.image_side,'back') || (/^none$/i.test(pc.image_side||'') ? ASIMETRI_YOK : TARAF_BELIRSIZ);
+  }
+  if(q){
+    q._adams_sides=[patientSide(q.adams_back_image_side,'back'),patientSide(q.adams_front_image_side,'front')].filter(Boolean);
+    q.adams_side = q._adams_sides.length ? adamsText(q._adams_sides[0],q.adams_region)
+      : (/^none$/i.test(q.adams_back_image_side||'') ? 'asimetri yok' : TARAF_BELIRSIZ);
+    if(pc) q.primary_direction=pc.direction;
+  }
+  if(sideConflict(claimedSides(r))){ r.side_conflict=true; setSideUnclear(r); }
+  return r;
+}
+function claimedSides(r){
+  const d=r.primary_curve&&r.primary_curve.direction;
+  return [...((r.quantitative&&r.quantitative._adams_sides)||[]), ...(d==='sağ'||d==='sol'?[d]:[])];
+}
+function mirrorB64(b64){
+  return new Promise((ok,err)=>{
+    const img=new Image();
+    img.onload=()=>{const c=document.createElement('canvas');c.width=img.width;c.height=img.height;
+      const x=c.getContext('2d');x.translate(c.width,0);x.scale(-1,1);x.drawImage(img,0,0);
+      ok(c.toDataURL('image/jpeg',.8).split(',')[1]);};
+    img.onerror=err; img.src='data:image/jpeg;base64,'+b64;
+  });
+}
+const SIDE_CHECK_PROMPT='Fotoğrafta öne eğilmiş bir kişinin sırtı arkadan görünüyor. Fotoğrafın SOL yarısı ile SAĞ yarısını karşılaştır: sırt veya bel yüzeyi hangi yarıda daha yüksek/kabarık? '
+  +'Kişinin kendi sağını/solunu DÜŞÜNME, yalnızca fotoğrafın yarısını söyle. Skolyozda hangi tarafın sık olduğuna göre tahmin YAPMA. '
+  +'Tek kelime yaz: image_left, image_right, equal veya unclear.';
+// Bağımsız taraf kontrolü: Adams fotoğrafı bir kez olduğu gibi, bir kez aynalanmış sorulur.
+// Model fotoğrafa bakmadan hep aynı tarafı söylüyorsa iki yanıt birbiriyle çelişir.
+async function independentAdamsSides(endpoint,headers){
+  const src=ST.photos['adams']; if(!src) return [];
+  const ask=async b64=>{
+    const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(),60000);
+    try{
+      const r=await fetch(endpoint,{signal:ctl.signal,method:'POST',headers,body:JSON.stringify({model:'claude-sonnet-4-6',max_tokens:20,
+        messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:'image/jpeg',data:b64}},{type:'text',text:SIDE_CHECK_PROMPT}]}]})});
+      if(!r.ok) return '';
+      const d=await r.json();
+      return (d.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('');
+    }catch(e){ console.warn('Taraf kontrolü yapılamadı:',e); return ''; }
+    finally{ clearTimeout(t); }
+  };
+  try{
+    const [a,b]=await Promise.all([ask(src), mirrorB64(src).then(ask)]);
+    console.log('=== TARAF KONTROLU === orijinal:',a,'| aynalı:',b);
+    return [patientSide(a,'back'), patientSide(b,'front')].filter(Boolean); // aynalı görüntüde yön ters çevrilir
+  }catch(e){ console.warn('Taraf kontrolü atlandı:',e); return []; }
+}
+function applySideCheck(r,sides){
+  const claimed=claimedSides(r);
+  if(!r.side_conflict && claimed.length && sideConflict([...claimed,...sides])){ r.side_conflict=true; setSideUnclear(r); }
+  if(r.side_conflict) r.scoli_finding=(r.scoli_finding||'')+' NOT: Eğriliğin tarafı belirsiz — yapay zeka değerlendirmeleri sağ/sol konusunda birbiriyle çelişti. Taraf, uzman muayenesinde belirlenmelidir.';
+  return r;
+}
+
 async function doAnalysis(){
   if(ST.analyzing) return;
   ST.analyzing = true;
- // ── GÖRSEL DOĞRULAMA (tüm fotoğraflar tek tek kontrol edilir) ──
-  for(const _key of ['back','front','adams','lateral']){
+ // ── GÖRSEL DOĞRULAMA (yüklenen tüm fotoğraflar tek tek kontrol edilir) ──
+  for(const _key of Object.keys(PHOTO_INFO)){
     const _chkPhoto = ST.photos[_key];
     if(!_chkPhoto) continue;
+    let _sonuc;
     try{
       const _vR = await fetch('https://spinescan-api.yilmazhurriyet.workers.dev',{
         method:'POST',
@@ -628,19 +757,20 @@ async function doAnalysis(){
         body:JSON.stringify({model:'claude-haiku-4-5-20251001',max_tokens:20,
           messages:[{role:'user',content:[
             {type:'image',source:{type:'base64',media_type:'image/jpeg',data:_chkPhoto}},
-            {type:'text',text:'Bu görselde bir insan vücudu (sırt, gövde, omuz, yüz veya benzeri) görülüyor mu? Gizlilik için yüzün maske, bulanıklaştırma, emoji veya başka bir yöntemle kapatılmış/örtülmüş olması tamamen normaldir ve bu durum EVET cevabını ETKİLEMEZ. Sadece şu durumlarda HAYIR yaz: röntgen/MR/BT gibi radyolojik görüntü, çizim/illüstrasyon, ölçüm şeması/diyagram, ekran görüntüsü, taranmış belge, ya da insan içermeyen bir nesne/hayvan/manzara fotoğrafı. Sadece EVET veya HAYIR yaz.'}
+            {type:'text',text:VALIDATION_PROMPT}
           ]}]})
       });
-      const _vD = await _vR.json();
-      const _vT = (_vD.content?.[0]?.text||'').trim().toUpperCase();
-     console.log('=== GORSEL DOGRULAMA ===', _key, '→', _vT);
-    if(!_vT.startsWith('EVET')){
-        ST.analyzing = false;
-        goTo(2);
-        alert('⚠️ Geçersiz görsel.\n\nLütfen normal bir kamerayla çekilmiş sırt/omurga fotoğrafı yükleyin.\nRöntgen, MR, çizim, diyagram, üzüm, hayvan veya nesne fotoğrafları kabul edilmez.');
-        return;
-      }
-    }catch(e){console.warn('Görsel doğrulama atlandı:',e);}
+      _sonuc = classifyValidation(_vR.ok, await _vR.json().catch(()=>null));
+    }catch(e){console.warn('Görsel doğrulama atlandı:',e);continue;}
+    console.log('=== GORSEL DOGRULAMA ===', _key, '→', _sonuc);
+    if(_sonuc!=='EVET'){
+      ST.analyzing = false;
+      // Mahremiyet nedeniyle reddedilen fotoğraf silinir; aynı fotoğraf tekrar denenmez
+      if(_sonuc==='MAHREMIYET') clearPhoto(_key);
+      if(_sonuc!=='HATA') goTo(PHOTO_INFO[_key].screen);
+      alert(validationMessage(_sonuc,PHOTO_INFO[_key].label));
+      return;
+    }
   }
   // ── DOĞRULAMA SONU ──
  
@@ -654,18 +784,18 @@ async function doAnalysis(){
   console.log('SpineScan kullanım sayısı:', usageCount);
 goTo(4);
 if(typeof gtag==='function') gtag('event', 'scan_started', {'send_to': 'G-CDRL49NQDZ'});
-  const msgs=['Fotoğraflar analiz ediliyor… (1-4 dakika sürebilir, ekranı kapatmayın, başka sekme/uygulamaya geçmeyin)','Omurga asimetrisi değerlendiriliyor… (lütfen bekleyin, bu sayfada kalın)','Kifoz açısı hesaplanıyor… (analiz sürüyor, telefonu kilitlemeyin, başka yere gitmeyin)','Risk skoru oluşturuluyor… (birkaç saniye kaldı, lütfen bu ekranda kalın)'];
+  const msgs=['Fotoğraflar analiz ediliyor… (1-4 dakika sürebilir, ekranı kapatmayın, başka sekme/uygulamaya geçmeyin)','Omurga asimetrisi değerlendiriliyor… (lütfen bekleyin, bu sayfada kalın)','Kifoz değerlendiriliyor… (analiz sürüyor, telefonu kilitlemeyin, başka yere gitmeyin)','Risk skoru oluşturuluyor… (birkaç saniye kaldı, lütfen bu ekranda kalın)'];
   let mi=0; const ldEl=document.getElementById('ldT');
   const intv=setInterval(()=>{mi=(mi+1)%msgs.length;ldEl.textContent=msgs[mi];},2200);
   const p=ST.patient,o=ST.obs,base=calcBaseSTS();
   const content=[];
   
-  if(ST.photos['back']){content.push({type:'text',text:'[FOTOGRAF 1 — ARKADAN DİK DURUŞ: fotografin sagi = hastanin SAGI]'});content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:ST.photos['back']}});}
-if(ST.photos['front']){content.push({type:'text',text:'[FOTOGRAF 2 — ÖNDEN DİK DURUŞ: fotografin sagi = hastanin SOLU]'});content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:ST.photos['front']}});}
-if(ST.photos['adams']){content.push({type:'text',text:'[FOTOGRAF 3 — ADAMS ARKADAN: fotografin sagi = hastanin SAGI]'});content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:ST.photos['adams']}});}
+  if(ST.photos['back']){content.push({type:'text',text:'[FOTOGRAF 1 — ARKADAN DİK DURUŞ]'});content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:ST.photos['back']}});}
+if(ST.photos['front']){content.push({type:'text',text:'[FOTOGRAF 2 — ÖNDEN DİK DURUŞ]'});content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:ST.photos['front']}});}
+if(ST.photos['adams']){content.push({type:'text',text:'[FOTOGRAF 3 — ADAMS ARKADAN]'});content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:ST.photos['adams']}});}
 if(ST.photos['side']){content.push({type:'text',text:'[FOTOGRAF 4 — YANDAN LATERAL: fotografin sagi = hastanin ÖNÜ]'});content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:ST.photos['side']}});}
 if(ST.photos['kph']){content.push({type:'text',text:'[FOTOGRAF 5 — KİFOZ LATERAL]'});content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:ST.photos['kph']}});}
-if(ST.photos['radams']){content.push({type:'text',text:'[FOTOGRAF 6 — ADAMS ÖNDEN: fotografin sagi = hastanin SOLU]'});content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:ST.photos['radams']}});}
+if(ST.photos['radams']){content.push({type:'text',text:'[FOTOGRAF 6 — ADAMS ÖNDEN]'});content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:ST.photos['radams']}});}
   const prompt=`ZORUNLU CIKTI KURALI — ASLA ATLAMA:
 Bu promptun sonundaki JSON'u yazmadan ONCE, MUTLAKA su sirayla yazili
 muhakemeni goster: ADIM 0 (fotograf envanteri/dogrulama) → SELF-CHECK
@@ -678,17 +808,13 @@ hangi fotografta). JSON, SADECE bu yazili muhakemenin EN SONUNDA, ayri
 bir blok olarak gelir.
 
 SELF-CHECK — HER ANALIZDEN ONCE BU SORULARI YANITLA:
-1. Adams fotografinda yuksek taraf fotografin SAG mi SOL mu tarafinda?
-2. Bu fotograf ARKADAN mi ONDEN mi cekildi?
-3. Aynalanma gerekiyor mu? (Arkadan=HAYIR, Onden=EVET)
-4. Sonuc: Hastanin hangi tarafi yuksek?
-Bu 4 soruyu yanitlamadan yon karari VERME.
-KRITIK FOTOGRAF TARAF OKUMA KURALI
-ARKA FOTOGRAF (posterior görünüm): Görüntünün SAĞ tarafı = HASTANIN SAĞ tarafı. Görüntünün SOL tarafı = HASTANIN SOL tarafı.
-ÖN FOTOGRAF (anterior görünüm): Görüntünün SAĞ tarafı = HASTANIN SOL tarafı. Görüntünün SOL tarafı = HASTANIN SAĞ tarafı.
-ADAMS ARKADAN: Görüntünün SAĞ tarafı = HASTANIN SAĞ tarafı.
-ADAMS ÖNDEN: Görüntünün SAĞ tarafı = HASTANIN SOL tarafı.
-BU KURALI UYGULADAN YÖN YAZMA. Tüm sag/sol ifadeleri HASTA anatomisine göredir.
+1. ADAMS ARKADAN fotografinda sirt/bel yuzeyi fotografin hangi YARISINDA daha yuksek? (image_left / image_right)
+2. Bu yukseklik hangi seviyede: torasik (kaburga) mi, TL/lomber (paraspinal) mi?
+3. ADAMS ONDEN fotografi varsa: orada fotografin hangi YARISI yuksek?
+4. Bu yanitlari GERCEKTEN fotografa bakarak mi verdim, yoksa "torasik egrilik genelde sagdadir" gibi bir kaliptan mi? Kaliptansa yeniden bak.
+KRITIK TARAF KURALI — HASTA TARAFINA CEVIRME YAPMA
+Taraflari SADECE fotografin yarisi olarak soyle: image_left (fotografin sol yarisi) veya image_right (fotografin sag yarisi).
+"Hastanin sagi/solu" ifadesini KULLANMA, aynalama HESAPLAMA. Hasta tarafina cevirme isini uygulama kendisi yapar.
 COCUK BILGILERI:
 Yas: ${p.age||"?"} | Cinsiyet: ${p.gender==="kiz"?"Kiz":"Erkek"} | Boy: ${p.height||"?"} cm | Kilo: ${p.weight||"?"} kg | VKI: ${p.bmi||"?"}
 Ailede skolyoz/kifoz: ${p.family==="yes"?"Var":"Yok"} | Menars: ${p.menarche||"Belirtilmedi"}
@@ -765,20 +891,11 @@ tamamlanmali, JSON'un sonuna kadar yaz.
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 KRITIK KURAL — TARAF BELIRLEME
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-ARKADAN CEKILEN FOTOGRAFLAR (dik duruş arkadan, Adams arkadan):
-  Hasta sırtı kameraya dönük — sen de arkadan bakıyorsun.
-  FOTOGRAF SAĞ = HASTANIN SAĞI
-  FOTOGRAF SOL = HASTANIN SOLu
-  → AYNALANMA YOK
-
-ONDEN CEKILEN FOTOGRAFLAR (dik duruş önden, ters Adams önden):
-  Hasta yüzü kameraya dönük — sen karşısındasın.
-  FOTOGRAF SAĞ = HASTANIN SOLu
-  FOTOGRAF SOL = HASTANIN SAĞI
-  → AYNALANMA VAR
-
-Bu kurali HER BULGU icin tek tek uygula. Omuz, skapula, pelvis, paraspinal — hepsinde.
+Her bulgu icin (omuz, skapula, pelvis, paraspinal, gibbus) tarafi yalnizca
+image_left / image_right olarak ve HANGI FOTOGRAFTA gordugunu belirterek yaz.
+Onden ve arkadan fotograflarda ayni bulgu fotografin TERS yarilarinda gorunur;
+bu beklenen bir durumdur, celiski degildir. Duzeltmeye calisma.
+Emin degilsen "unclear" yaz.
 BOLUM A — SKOLYOZ KANTITATIF ANALIZ
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -839,14 +956,14 @@ ADAMS SKORU SINIRDA KARARSIZLIK KURALI:
 ADIM 1 — ARKADAN BAKIS (her vakada, bu sirayla):
 1. Omuz yukseklik farki var mi, ne derece?
 2. Skapula: yukseklik farki var mi VE/VEYA alata/winging var mi? Ikisi ayri bulgular, karistirma.
-3. Kol-bel mesafesi: sagda mi solda mi daralmis?
+3. Kol-bel mesafesi: fotografin hangi yarisinda daralmis (image_left / image_right)?
 4. Kalca: ortada mi, hangi yone shift?
-5. Govde (C7'den kalcaya cizilen hat, CSL'e gore): sagda mi solda mi, yoksa ortada mi?
+5. Govde (C7'den kalcaya cizilen hat, CSL'e gore): image_left mi image_right mi, yoksa ortada mi?
 6. Agirlik hangi bacakta?
 
 ILK CIKARIM (agirliktan):
-- Agirlik sagda → major egrilik SAG
-- Agirlik solda → major egrilik SOL
+- Agirlik fotografin sag yarisinda → image_side = image_right
+- Agirlik fotografin sol yarisinda → image_side = image_left
 - Agirlik ortada → egrilik yok VEYA dengeli double major
 
 ADIM 2 — LOKALIZASYON PATERNINI TANI:
@@ -885,11 +1002,11 @@ belirtmek, yanlis kesinlikten HER ZAMAN daha dogrudur.
 CIKTI FORMATI — ONEMLI: bu protokolun sonucunu scoli_finding metnine YAZMA
 (scoli_finding kendi semasinda "yon/lokalizasyon belirtme" diyor, oraya dokunma).
 Bunun yerine JSON ciktisinda su iki alani BU PROTOKOLE GORE doldur:
-  primary_curve.direction → "sag" | "sol" | "belirgin asimetri yok"
+  primary_curve.image_side → "image_left" | "image_right" | "none" | "unclear"  (konveks taraf, ARKADAN fotograflardaki yari)
   primary_curve.location  → "ust sirt(torasik)" | "bel-alt sirt(torakolomber/lomber)" | "belirsiz"
 
 YANLIS KALIPLAR — KESINLIKLE YAPMA:
-X "Sol omuz yuksek → sag torasik egrilik" — istatistiksel kalip, yanlis olabilir
+X "Bir omuz yuksek → karsi/sag torasik egrilik" — istatistiksel kalip, yanlis olabilir
 X Adams paraspinalini gorduk, bel cizgisine bakmadik — EKSIK, mutlaka capraz dogrula
 X Yonu net belirleyemiyorsan: "belirsiz" yaz, tahmin etme.━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 BOLUM B — CIFT MAJOR (DM) EGRILIK TARAMASI
@@ -925,7 +1042,7 @@ LOMBER: Paraspinal yukseklik SADECE bel bolgesinde | Pelvis belirgin asimetrik |
 
 AGIRLIK AKTARIMI:
   Cocuk genellikle major egrilik tarafina agirlik verir.
-  Arkadan fotografta pelvisin asagi oldugu taraf = major egrilik taraf (aynalama uygulanmis sekilde yaz).
+  Arkadan fotografta pelvisin asagi oldugu yari = major egrilik tarafi (image_left / image_right olarak yaz).
   DM'de genellikle dengeli.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1050,20 +1167,22 @@ Sadece asagidaki JSON formatinda yanit ver, baska hicbir metin ekleme, ek acikla
     "scap_asymmetry_est": "skapula asimetri derecesi — kanat skapula var mi, taraf belirtme",
     "pelvis_diff_est": "pelvis yukseklik farki tahmini mm/cm olarak — taraf belirtme",
     "trunk_shift": "govde kayma miktari cm olarak — taraf belirtme",
-    "adams_side": "Torasik bölgede rib hump varsa: [sağ/sol] rib hump (kaburga yükselmesi). TL/Lomber bölgede paraspinal belirginlik varsa: [sağ/sol] paraspinal kas belirginliği. İkisi birden varsa ikisini yaz. Negatifse: asimetri yok.",
-   "primary_direction": "Bu alani ayrica hesaplama. primary_curve.direction alanini nasil belirlediysen (5. bolumdeki ADIM 1-3 protokolune gore), BURAYA DA AYNI degeri yaz. adams_side'daki taraf bilgisiyle celisen farkli bir sonuc ASLA yazma — ikisi celisiyorsa 5. bolumdeki ADIM 3 capraz dogrulamayi tekrar uygula ve tek bir tutarli sonuca var.", "adams_score": "0-4 siddet puani — 0=simetrik asimetri yok, 1=minimal <5mm gorsel fark suphelı, 2=hafif 5-10mm rib hump veya paraspinal belirginlik, 3=orta 10-20mm net pozitif, 4=belirgin >20mm kesin pozitif",
+    "adams_back_image_side": "image_left|image_right|none|unclear — ADAMS ARKADAN fotografinda sirt/bel yuzeyinin daha yuksek oldugu fotograf yarisi; iki bolge ters yonlerdeyse EN BELIRGIN olan",
+    "adams_front_image_side": "image_left|image_right|none|unclear — SADECE ADAMS ONDEN fotografi varsa, ayni sekilde o fotograftaki yari; fotograf yoksa unclear",
+    "adams_region": "rib hump (kaburga yükselmesi) | paraspinal kas belirginliği | rib hump + paraspinal kas belirginliği | yok — taraf belirtme",
+   "adams_score": "0-4 siddet puani — 0=simetrik asimetri yok, 1=minimal <5mm gorsel fark suphelı, 2=hafif 5-10mm rib hump veya paraspinal belirginlik, 3=orta 10-20mm net pozitif, 4=belirgin >20mm kesin pozitif",
     "weight_shift": "dengeli / hafif dengesiz / belirgin dengesiz — taraf belirtme",
     "grid_used": true
   },
   "dm_suspicion_level": "Yok|Olasi|Kuvvetli",
 "primary_curve": {
-    "direction": "sağ|sol|belirgin asimetri yok",
+    "image_side": "image_left|image_right|none|unclear — egriligin konveks tarafi, ARKADAN cekilen fotograflardaki yari; none = belirgin asimetri yok",
     "location": "üst sırt(torasik)|bel-alt sırt(torakolomber/lomber)|belirsiz",
     "adams_finding": "asimetri var-belirgin | asimetri var-hafif | asimetri yok-simetrik",
     "severity": "hafif|orta|belirgin|yok"
   },
  
-  "kyph_angle_est": "ornek: 48-55 derece (artmis hiperkifoz) VEYA Normal (32-42 derece) VEYA Hipokifoz/Duz Sirt (<25 derece)",
+  "kyph_level": "normal|hafif artmış|orta|belirgin hiperkifoz|hipokifoz/düz sırt — DERECE YAZMA",
   "kyph_apex_shape": "yuvarlak|angular",
   "kyph_apex_level": "ust_torasik|alt_torasik|torakolomber",
   "kyph_rigidity": "duzzeldi|sabit|artti",
@@ -1072,16 +1191,15 @@ Sadece asagidaki JSON formatinda yanit ver, baska hicbir metin ekleme, ek acikla
   "kyph_risk": "Hipokifoz|Dusuk|Orta|Yuksek",
   "scheuermann_suspicion": true,
   "scheuermann_reason": "aciklama veya null",
-  "YON_KURALI": "KRITIK — Fotograf taraf okuma: (1) ARKA fotograf: goruntunun SAG=HASTANIN SAG, goruntunun SOL=HASTANIN SOL. (2) ON fotograf: goruntunun SAG=HASTANIN SOL, goruntunun SOL=HASTANIN SAG. (3) Adams ARKADAN: goruntunun SAG=HASTANIN SAG. (4) Adams ONDEN: goruntunun SAG=HASTANIN SOL. Tum taraf tespitlerini bu kurala gore yap.",
  "ai_confirms": [
     {"id":"sh","label":"Omuz yukseklik asimetrisi","detected":true,"severity":"hafif|orta|belirgin","note":"tahmini fark mm/cm olarak"},
     {"id":"sc","label":"Skapula asimetrisi","detected":true,"severity":"hafif|orta|belirgin","note":"kanat skapula var mi, asimetri derecesi"},
     {"id":"pl","label":"Pelvis asimetrisi","detected":true,"severity":"hafif|orta|belirgin","note":"asimetri derecesi"},
     {"id":"ad","label":"Adams - rib hump veya paraspinal asimetri","detected":true,"severity":"hafif|orta|belirgin","note":"Adams skoru 0-4, rib hump var mi, paraspinal belirginlik var mi"},
-    {"id":"ky","label":"Gorsel kifoz artisi VEYA hipokifoz/duz sirt","detected":true,"severity":"hafif|orta|belirgin","note":"aci tahmini, rijidite, hiperkifoz mu hipokifoz mu"}
+    {"id":"ky","label":"Gorsel kifoz artisi VEYA hipokifoz/duz sirt","detected":true,"severity":"hafif|orta|belirgin","note":"rijidite, hiperkifoz mu hipokifoz mu — derece yazma"}
   ],
  "scoli_finding": "Adams skoru 0 olsa veya hiçbir asimetri tespit edilmese bile bu alanı ASLA jenerik/şablon cümleyle doldurma. ZORUNLU FORMAT (3 madde): (1) Öne eğilme testinde [sırt bölgesinde belirgin yükseklik (kaburga çıkıntısı) saptandı | bel bölgesinde belirgin asimetri saptandı | belirgin asimetri saptanmadı]. Adams skoru: [0-4]. (2) Bel çizgisi ve omuz seviyesi: [asimetri var-belirgin | asimetri var-hafif | simetrik]. (3) Genel gövde dengesi: [dengesiz | dengeli]. Sonuç: Skolyoz tarama bulguları [pozitif-yüksek şüphe | pozitif-orta şüphe | negatif]. NOT: Taraf/yön/lokalizasyon BELIRTME. Teknik terim kullanma, aile anlayacağı dilde yaz.",
-  "kyph_finding": "Kifoz normal/düz sırt olsa bile bu alanı ASLA jenerik/şablon cümleyle ('Kifoz artışı gözlemlendi. Lateral grafik ve uzman değerlendirmesi önerilmektedir.' vb.) doldurma — aşağıdaki ZORUNLU FORMAT'ı 'normal/düz' bulgularıyla doldur. ZORUNLU FORMAT: (1) Lateral fotografta sirt profili: [belirgin yuvarlak C profili / hafif yuvarlak / duz / icbukey]. (2) Apex sekli: [yuvarlak-akici / angular-sivri / koseli / belirgin apex yok]. (3) Forward head: [var-belirgin / var-hafif / yok]. (4) One egilmede apex: [keskinlesti=yapisal / ayni kaldi / yumusadi=postural / degisim yok]. (5) Sonuc: [Hiperkifoz-Yuksek / Orta / Dusuk / Hipokifoz / Normal]. DUZ SIRT goruluyorsa Hiperkifoz/Scheuermann YAZMA.",
+  "kyph_finding": "Kifoz normal/düz sırt olsa bile bu alanı ASLA jenerik/şablon cümleyle ('Kifoz artışı gözlemlendi. Lateral grafik ve uzman değerlendirmesi önerilmektedir.' vb.) doldurma — aşağıdaki ZORUNLU FORMAT'ı 'normal/düz' bulgularıyla doldur. ZORUNLU FORMAT: (1) Lateral fotografta sirt profili: [belirgin yuvarlak C profili / hafif yuvarlak / duz / icbukey]. (2) Apex sekli: [yuvarlak-akici / angular-sivri / koseli / belirgin apex yok]. (3) Forward head: [var-belirgin / var-hafif / yok]. (4) One egilmede apex: [keskinlesti=yapisal / ayni kaldi / yumusadi=postural / degisim yok]. (5) Sonuc: [Hiperkifoz-Yuksek / Orta / Dusuk / Hipokifoz / Normal]. DUZ SIRT goruluyorsa Hiperkifoz/Scheuermann YAZMA. Derece/aci YAZMA.",
   "clinical_suspicion": "Dusuk|Orta|Yuksek|Cok Yuksek",
   "recommended_action": "SUREYI RISKE GORE YAZ — Dusuk risk: 3-6 ay icinde kontrol taramasi | Orta risk (STS 5-11 veya belirgin asimetri): 2-4 hafta icinde FTR veya cocuk ortopedisi uzman degerlendirmesi | Yuksek risk (STS 12 ve uzeri, Adams 3-4, belirgin gibus): 1-2 hafta icinde ortopedi uzmani degerlendirmesi, gerekirse ayakta tum omurga grafisi",
  "tags": ["Skolyoz Şüphesi Var" veya "Skolyoz Şüphesi Yok", "Kifoz Şüphesi Var" veya "Kifoz Şüphesi Yok", "Scheuermann Şüphesi" varsa ekle — max 3 adet],
@@ -1177,7 +1295,7 @@ const apiEndpoint = apiKey
                 adams: gi(/"adams"\s*:\s*(\d+)/)
               },
               kyph_risk: g(/"kyph_risk"\s*:\s*"([^"]+)"/) || 'Düşük',
-              kyph_angle_est: g(/"kyph_angle_est"\s*:\s*"([^"]+)"/) || '—',
+              kyph_level: g(/"kyph_level"\s*:\s*"([^"]+)"/) || '—',
               scheuermann_suspicion: txt.includes('"scheuermann_suspicion":true') || txt.includes('"scheuermann_suspicion": true'),
               scheuermann_reason: g(/"scheuermann_reason"\s*:\s*"([^"]*)"/) || null,
               ai_confirms: [],
@@ -1195,11 +1313,16 @@ const apiEndpoint = apiKey
       }
     }
    if(!result) throw new Error('parse fail');
+    normalizeSides(result);
+    // Bağımsız taraf kontrolü — bir taraf iddia edildiyse arka planda başlar
+    const sideCheckP = claimedSides(result).length
+      ? independentAdamsSides(apiEndpoint,{'Content-Type':'application/json',
+          ...(apiKey ? {'x-api-key': apiKey, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true'} : {})})
+      : Promise.resolve([]);
 
     // ── KONSENSÜS KONTROLÜ — yüksek riskli sonuçlarda 2. çalıştırma ──
   const isBorderlineScoli = result.primary_curve && result.primary_curve.severity==='hafif' &&
-  result.primary_curve.direction && result.primary_curve.direction!=='Belirsiz' &&
-  result.primary_curve.direction!=='belirgin asimetri yok';
+  ['sağ','sol'].includes(result.primary_curve.direction);
 const needsConsensus = result.kyph_risk==='Yüksek' || result.scheuermann_suspicion===true ||
   (result.dm_suspicion_level && result.dm_suspicion_level!=='Yok') ||
   (result.clinical_suspicion==='Yuksek' || result.clinical_suspicion==='Cok Yuksek') ||
@@ -1227,8 +1350,10 @@ const needsConsensus = result.kyph_risk==='Yüksek' || result.scheuermann_suspic
             try{const p=JSON.parse(a); if(p.sts_aesthetic_score!==undefined){result2=p;break;}}catch(e){}
           }
           if(result2){
-            const dir1=(result.primary_curve?.direction||'')+(result.primary_curve?.location||'');
-            const dir2=(result2.primary_curve?.direction||'')+(result2.primary_curve?.location||'');
+            normalizeSides(result2);
+            const yon1=result.primary_curve?.direction||TARAF_BELIRSIZ, yon2=result2.primary_curve?.direction||TARAF_BELIRSIZ;
+            const lok1=result.primary_curve?.location||'belirsiz', lok2=result2.primary_curve?.location||'belirsiz';
+            const dir1=yon1+', '+lok1, dir2=yon2+', '+lok2;
             const mismatch = dir1!==dir2 || result.kyph_risk!==result2.kyph_risk ||
               (!!result.scheuermann_suspicion)!==(!!result2.scheuermann_suspicion);
             if(mismatch){
@@ -1240,10 +1365,8 @@ const needsConsensus = result.kyph_risk==='Yüksek' || result.scheuermann_suspic
   // Yon/lokalizasyon konusunda iki degerlendirme celisiyorsa, kesin sonuc yerine
   // "Belirsiz" goster — yanlis kesinlik vermek, tekrar tarama onermekten daha riskli.
   if(dir1!==dir2){
-    if(result.primary_curve){
-      result.primary_curve.direction='Belirsiz';
-      result.primary_curve.location='Belirsiz';
-    }
+    if(yon1!==yon2) setSideUnclear(result);
+    if(lok1!==lok2 && result.primary_curve) result.primary_curve.location='belirsiz';
     result.scoli_finding=(result.scoli_finding||'')+' NOT: Yapay zeka iki bagimsiz degerlendirmede farkli yon/lokalizasyon sonucuna vardi, bu nedenle kesin taraf/lokalizasyon belirtilememektedir.';
     result.recommended_action='Yapay zeka taraf/lokalizasyon konusunda kararsiz kaldi (iki degerlendirme celisti) — taramayi tekrarlamak yerine dogrudan ortopedi/FTR uzmanina basvurun, ayakta on-arka omurga grafisi ile kesin degerlendirme yapilmalidir.';
   }
@@ -1254,6 +1377,7 @@ const needsConsensus = result.kyph_risk==='Yüksek' || result.scheuermann_suspic
           }
       }catch(e2){ console.warn('Konsensüs kontrolü atlandı:', e2); }
     }
+    applySideCheck(result, await sideCheckP);
 if(typeof gtag==='function') gtag('event', 'scan_completed', {'send_to': 'G-CDRL49NQDZ', 'is_fallback': !!result.is_fallback}); 
     try{fetch('https://script.google.com/macros/s/AKfycbwiV34gqKwOelS3ZdnBgNm--RXh2aMBezAXrYDuLzZAQqKwm5NHTdNQ5IYNwURsa557/exec',{method:'POST',mode:'no-cors',headers:{'Content-Type':'application/json'},body:JSON.stringify({stars:0,validation:'',comment:'[OTOMATİK LOG - Tarama tamamlandı]',age:p.age||'',gender:p.gender||'',risk:result.sts_risk||'',direction:result.primary_curve?.direction||'',kyphosis:result.kyph_risk||''})});}catch(e){}
     finishAnalysis(result,base);
@@ -1274,7 +1398,7 @@ function buildFallback(base){
   if(o.a1)aes+=2;if(o.a2)aes+=1;if(o.a3)aes+=1;if(o.a4)aes+=2;if(o.a5)aes+=4;
   return{is_fallback:true,sts_aesthetic_score:aes,
     sts_detail:{scap:o.a3?1:0,sh_ant:o.a1?2:0,sh_post:o.a2?1:0,pel_ant:o.a4?2:0,pel_post:0,pel_shift:0,adams:o.a5?4:0},
-    kyph_angle_est:o.a6?(o.a7?'55-65° (tahmini)':'45-55° (tahmini)'):'Normal sınırda (<40°)',
+    kyph_level:o.a6?'artmış görünüm (ebeveyn gözlemi)':'belirgin artış bildirilmedi (ebeveyn gözlemi)',
     kyph_risk:o.a6?(o.a7?'Yüksek':'Orta'):'Düşük',
     scheuermann_suspicion:o.a7&&o.a8,scheuermann_reason:o.a7?'Rijid kifoz gözlemi':null,
     ai_confirms:[
@@ -1381,10 +1505,11 @@ function exportValidation(){
     'STS ALT PUANLARI','','','','','','',
     'PRİMARY EĞRİLİK','','','',
     'İKİNCİ EĞRİLİK (DM)','','','','',
-    'KİFOZ','','',
+    'KİFOZ','','','','','','',
     'KANTİTATİF ÖLÇÜMLER','','','','',
     'AI YORUMLARI','','',
-    'HEKİM TANISI (DOKTOR DOLDURUR)','','','','',''
+    'HEKİM TANISI — SKOLYOZ (DOKTOR DOLDURUR)','','','','','',
+    'HEKİM TANISI — KİFOZ (DOKTOR DOLDURUR)','','',''
   ].join(TAB));
 
   // Satır 2: Sütun başlıkları
@@ -1396,12 +1521,13 @@ function exportValidation(){
     'Önden Pelvis Farkı (0-2)','Arkadan Pelvis Farkı (0-1)','Pelvik Kayma (0-1)','Adams Testi (0-4)',
     'Primary Yön','Primary Lokalizasyon','Primary Adams Bulgusu','Primary Şiddet',
     'DM Şüphe Düzeyi','2. Eğrilik Tespit','2. Eğrilik Yön','2. Eğrilik Lokalizasyon','2. Eğrilik Not',
-    'Kifoz Risk Grubu','Tahmini Kifoz Açısı','Apex Şekli','Rijidite','Forward Head','Kifoz+Skolyoz Birliktelik','Scheuermann Şüphesi',
+    'Kifoz Risk Grubu','Kifoz Düzeyi (AI)','Apex Şekli','Rijidite','Forward Head','Kifoz+Skolyoz Birliktelik','Scheuermann Şüphesi',
     'Omuz Fark Tahmini','Skapula Asimetri Tahmini','Pelvis Fark Tahmini',
     'Gövde Kayma Tahmini','Adams Hangi Taraf',
     'AI Skolyoz Bulgusu','AI Kifoz Bulgusu','AI Önerilen Eylem',
     'HEKIM Skolyoz Var/Yok','HEKIM Cobb Açısı (°)','HEKIM Egri Lokalizasyonu',
-    'HEKIM Egri Yönü','HEKIM Korse Gerekli','HEKIM Notlar'
+    'HEKIM Egri Yönü','HEKIM Korse Gerekli','HEKIM Notlar',
+    'HEKIM Kifoz Var/Yok','HEKIM Kifoz Açısı (°)','HEKIM Kifoz Tipi (Postural/Scheuermann/Diğer)','HEKIM Kifoz Notları'
   ].join(TAB));
 
   // Satır 3: Veri
@@ -1419,14 +1545,15 @@ function exportValidation(){
     clean(r.dm_suspicion_level||'Yok'),
     r.second_curve?.detected?'Evet':'Hayır',
     clean(r.second_curve?.direction), clean(r.second_curve?.location), clean(r.second_curve?.note),
-    clean(r.kyph_risk), clean(r.kyph_angle_est),
+    clean(r.kyph_risk), clean(r.kyph_level),
     clean(r.kyph_apex_shape), clean(r.kyph_rigidity),
     clean(r.forward_head_est), r.kyph_scoliosis_combo?'Evet':'Hayır',
     r.scheuermann_suspicion?'Evet':'Hayır',
     clean(q.shoulder_diff_est), clean(q.scap_asymmetry_est),
     clean(q.pelvis_diff_est), clean(q.trunk_shift), clean(q.adams_side),
     clean(r.scoli_finding), clean(r.kyph_finding), clean(r.recommended_action),
-    '','','','','',''
+    '','','','','','',
+    '','','',''
   ].join(TAB));
 
   // Satır 4: Boş ayırıcı
@@ -1472,7 +1599,7 @@ function showResults(){
   const kyR=document.getElementById('kyRsk');
   kyR.textContent=kR+' Risk';
   kyR.className='srisk '+(kR==='Düşük'?'sr-low':kR==='Orta'?'sr-mid':'sr-high');
-  document.getElementById('kyAng').textContent=r.kyph_angle_est||'—';
+  document.getElementById('kyAng').textContent=r.kyph_level||'—';
   if(document.getElementById('kyRig')) document.getElementById('kyRig').textContent=r.kyph_rigidity||'—';
   document.getElementById('scFnd').textContent=r.scoli_finding||'—';
   let kTxt=r.kyph_finding||'—';
@@ -1558,7 +1685,7 @@ const hiR=r.sts_risk==='Yüksek'||kR==='Yüksek';
 function saveScan(){
   const r=ST.result,p=ST.patient;
   const rs={total_sts:r.total_sts,sts_max:r.sts_max,sts_risk:r.sts_risk,
-    sts_detail:r.sts_detail,kyph_risk:r.kyph_risk,kyph_angle_est:r.kyph_angle_est,
+    sts_detail:r.sts_detail,kyph_risk:r.kyph_risk,kyph_level:r.kyph_level,
     kyph_apex_shape:r.kyph_apex_shape,kyph_rigidity:r.kyph_rigidity,
     scheuermann_suspicion:r.scheuermann_suspicion,scheuermann_reason:r.scheuermann_reason,
     kyph_scoliosis_combo:r.kyph_scoliosis_combo,
@@ -1594,7 +1721,8 @@ function checkChanges(){
   
   if(prev.sts_risk!==r.sts_risk)al.push(`Risk grubu değişti: ${prev.sts_risk} → ${r.sts_risk}`);
  
-  if(prev.kyph_risk&&prev.kyph_risk!==r.kyph_risk)al.push(`Kifoz riski: ${prev.kyph_risk} → ${r.kyph_risk}`);
+  const _pk=({Dusuk:'Düşük',Yuksek:'Yüksek'})[prev.kyph_risk]||prev.kyph_risk;
+  if(_pk&&_pk!==r.kyph_risk)al.push(`Kifoz riski: ${_pk} → ${r.kyph_risk}`);
   if(al.length){
     const el=document.getElementById('chngAlert');
     el.innerHTML='⚠️ <strong>Önceki taramaya göre değişiklik:</strong><br>'+al.map(a=>'• '+a).join('<br>');
@@ -1692,7 +1820,7 @@ function showHistDetail(idx){
         ${r.kyph_finding?`<div style="background:rgba(255,255,255,.05);border-radius:10px;padding:12px;margin-bottom:10px">
           <div style="font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Kifoz Değerlendirmesi</div>
           <div style="font-size:13px;color:#e2e8f0;line-height:1.5">${r.kyph_finding}</div>
-          <div style="font-size:11px;color:#64748b;margin-top:4px">Tahmini kifoz açısı: ${r.kyph_angle_est||'—'}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:4px">Kifoz düzeyi: ${r.kyph_level||'—'}</div>
         </div>`:''}
 
         <button onclick="this.closest('[style*=fixed]').remove()" style="width:100%;background:rgba(74,124,63,.2);border:1px solid rgba(74,124,63,.4);color:#86efac;border-radius:10px;padding:12px;cursor:pointer;font-size:14px;font-weight:600;margin-top:4px">Kapat</button>
@@ -1727,7 +1855,7 @@ ${r.scoli_finding||''}
 ⚠️ Bu skorun bir kısmı (Risk Faktörleri) çocuğun yaşı ve gelişim evresiyle ilişkilidir; tedaviden bağımsız olarak zamanla kendiliğinden değişebilir. Skordaki bir düşüş her zaman fiziksel deformitenin gerilediği anlamına gelmez. Egzersiz/tedavi etkinliğini değerlendirmek için Estetik Deformite skorundaki değişime bakılmalıdır.
 ${sc2?'\nİkinci Eğrilik (Minör):\n'+(r.second_curve.adams_finding||r.second_curve.direction+' '+r.second_curve.location):''}
 HİPERKİFOZ / SCHEUERMANN
-Risk: ${r.kyph_risk||'—'} | Tahmini kifoz açısı: ${r.kyph_angle_est||'—'}
+Risk: ${r.kyph_risk||'—'} | Kifoz düzeyi: ${r.kyph_level||'—'}
 ${r.scheuermann_suspicion?'⚠️ Scheuermann şüphesi: '+(r.scheuermann_reason||''):''}
 ${r.kyph_finding||''}
 ${mismatchBlock}${consensusBlock}━━━━━━━━━━━━━━━━━━━━━
